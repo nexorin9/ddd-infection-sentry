@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>抗菌药物DDD-院感先行预警系统 - 增强版</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: "Microsoft YaHei", Arial, sans-serif; background: #f5f7fa; padding: 20px; }
+        .header { background: linear-gradient(135deg, #1890ff, #140ele); color: white; padding: 25px; border-radius: 8px; margin-bottom: 20px; }
+        .header h1 { font-size: 26px; margin-bottom: 8px; }
+        .summary-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .card h3 { color: #888; font-size: 13px; margin-bottom: 8px; text-transform: uppercase; }
+        .card .value { font-size: 32px; font-weight: bold; color: #333; }
+        .card .value.critical { color: #ff4d4f; }
+        .card .value.high { color: #fa8c16; }
+        .card .value.medium { color: #52c41a; }
+        .card .sub { font-size: 12px; color: #999; margin-top: 5px; }
+        .chart-container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .chart-title { font-size: 16px; color: #333; margin-bottom: 15px; font-weight: bold; border-left: 4px solid #1890ff; padding-left: 10px; }
+        .status-indicator { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
+        .status-ok { background: #52c41a; }
+        .status-warning { background: #fa8c16; }
+        .status-critical { background: #ff4d4f; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1><span class="status-indicator status-ok"></span>抗菌药物DDD-院感先行预警系统</h1>
+        <p>基于EWMA控制图的抗菌药物使用强度异常检测与院感风险预警</p>
+    </div>
+
+    <div class="summary-cards">
+        <div class="card">
+            <h3>监控指标总数</h3>
+            <div class="value" id="total-records">-</div>
+            <div class="sub">来自各科室月度汇总</div>
+        </div>
+        <div class="card">
+            <h3>覆盖科室数</h3>
+            <div class="value" id="total-depts">-</div>
+            <div class="sub">监控单元</div>
+        </div>
+        <div class="card">
+            <h3>当前预警数</h3>
+            <div class="value high" id="total-alerts">-</div>
+            <div class="sub">需关注</div>
+        </div>
+        <div class="card">
+            <h3>高风险预警</h3>
+            <div class="value critical" id="critical-alerts">-</div>
+            <div class="sub">需立即处理</div>
+        </div>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">DDD时序与EWMA控制图（红线为控制上限/下限）</div>
+        <div id="ewma-chart" style="width: 100%; height: 450px;"></div>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">各科室DDD平均值对比</div>
+        <div id="dept-chart" style="width: 100%; height: 350px;"></div>
+    </div>
+
+    <div id="loading" style="text-align:center;padding:50px;color:#999;">正在加载数据...</div>
+
+    <div id="content" style="display:none;"></div>
+
+    <script>
+        async function loadData() {
+            try {
+                const response = await fetch('/data/ddd_data.csv');
+                const text = await response.text();
+                const lines = text.split('\n').slice(1);
+                const records = [];
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    const [date, department, ddd_value, patient_count, infection_count] = line.split(',');
+                    records.push({ date, department, ddd_value: parseFloat(ddd_value), patient_count: parseInt(patient_count), infection_count: parseInt(infection_count) });
+                }
+
+                const analysisResponse = await fetch('/api/analyze', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ records })
+                });
+                const result = await analysisResponse.json();
+
+                document.getElementById('total-records').textContent = result.summary.total_records;
+                document.getElementById('total-depts').textContent = result.summary.departments;
+                document.getElementById('total-alerts').textContent = result.summary.alert_count;
+                document.getElementById('critical-alerts').textContent = result.summary.critical_count;
+
+                renderEWMChart(result.records);
+                renderDeptChart(result.records);
+
+                document.getElementById('loading').style.display = 'none';
+                document.getElementById('content').style.display = 'block';
+            } catch (error) {
+                console.error('Error loading data:', error);
+                document.getElementById('loading').textContent = '数据加载失败: ' + error.message;
+            }
+        }
+
+        function renderEWMChart(records) {
+            const chart = echarts.init(document.getElementById('ewma-chart'));
+            const sortedRecords = records.sort((a, b) => a.date.localeCompare(b.date));
+            const dates = sortedRecords.map(r => r.date);
+            const dddValues = sortedRecords.map(r => r.ddd_value);
+            const ewmaValues = sortedRecords.map(r => r.ewma || null);
+
+            const avg = dddValues.reduce((a, b) => a + b, 0) / dddValues.length;
+            const std = Math.sqrt(dddValues.reduce((sum, v) => sum + Math.pow(v - avg, 2), 0) / dddValues.length);
+            const ucl = avg + 3 * std;
+            const lcl = Math.max(0, avg - 3 * std);
+
+
+            chart.setOption({
+                tooltip: { trigger: 'axis', formatter: '{b}: {c}' },
+                legend: { data: ['DDD值', 'EWMA', '控制限'], top: 10 },
+                grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+                xAxis: { type: 'category', data: dates, boundaryGap: false },
+                yAxis: { type: 'value', name: 'DDD值' },
+                series: [
+                    { name: 'DDD值', type: 'line', data: dddValues, smooth: true, lineStyle: { width: 2 } },
+                    { name: 'EWMA', type: 'line', data: ewmaValues, smooth: true, lineStyle: { width: 3, type: 'dashed' } },
+                    { name: 'UCL', type: 'line', data: Array(dates.length).fill(ucl), lineStyle: { width: 1, type: 'dotted', color: '#ff4d4f' }, symbol: 'none' },
+                    { name: 'LCL', type: 'line', data: Array(dates.length).fill(lcl), lineStyle: { width: 1, type: 'dotted', color: '#ff4d4f' }, symbol: 'none' }
+                ]
+            });
+        }
+
+        function renderDeptChart(records) {
+            const chart = echarts.init(document.getElementById('dept-chart'));
+            const depts = [...new Set(records.map(r => r.department))];
+            const deptData = depts.map(dept => {
+                const deptRecords = records.filter(r => r.department === dept);
+                const avgDdd = deptRecords.reduce((sum, r) => sum + r.ddd_value, 0) / deptRecords.length;
+                return { name: dept, value: parseFloat(avgDdd.toFixed(2)) };
+            }).sort((a, b) => b.value - a.value);
+
+
+            chart.setOption({
+                tooltip: { trigger: 'item', formatter: '{b}: {c}' },
+                grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+                xAxis: { type: 'category', data: deptData.map(d => d.name), axisLabel: { rotate: 30 } },
+                yAxis: { type: 'value', name: '平均DDD' },
+                series: [{ type: 'bar', data: deptData.map(d => d.value), itemStyle: { color: '#1890ff' } }]
+            });
+        }
+
+        loadData();
+    </script>
+</body>
+</html>

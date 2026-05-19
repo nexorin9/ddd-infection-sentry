@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>抗菌药物DDD-院感先行预警系统</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: "Microsoft YaHei", Arial, sans-serif; background: #f5f7fa; padding: 20px; }
+        .header { background: #1890ff; color: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; }
+        .header h1 { font-size: 24px; }
+        .summary-cards { display: flex; gap: 20px; margin-bottom: 20px; flex-wrap: wrap; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); flex: 1; min-width: 200px; }
+        .card h3 { color: #666; font-size: 14px; margin-bottom: 8px; }
+        .card .value { font-size: 28px; font-weight: bold; color: #333; }
+        .card .value.critical { color: #ff4d4f; }
+        .card .value.high { color: #fa8c16; }
+        .card .value.medium { color: #52c41a; }
+        .chart-container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .chart-title { font-size: 16px; color: #333; margin-bottom: 15px; font-weight: bold; }
+        .alert-table { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        table { width: 100%; border-collapse: collapse; }
+        th { background: #f5f7fa; padding: 12px; text-align: left; border-bottom: 2px solid #e8e8e8; }
+        td { padding: 12px; border-bottom: 1px solid #e8e8e8; }
+        tr:hover { background: #f5f7fa; }
+        .risk-badge { padding: 4px 8px; border-radius: 4px; font-size: 12px; }
+        .risk-critical { background: #ff4d4f; color: white; }
+        .risk-high { background: #fa8c16; color: white; }
+        .risk-medium { background: #52c41a; color: white; }
+        .risk-low { background: #1890ff; color: white; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>抗菌药物DDD-院感先行预警系统</h1>
+        <p>抗菌药物使用强度（DDD）先行指标监控与预警</p>
+    </div>
+
+    <div class="summary-cards">
+        <div class="card">
+            <h3>总记录数</h3>
+            <div class="value" id="total-records">-</div>
+        </div>
+        <div class="card">
+            <h3>涉及科室</h3>
+            <div class="value" id="total-depts">-</div>
+        </div>
+        <div class="card">
+            <h3>预警总数</h3>
+            <div class="value high" id="total-alerts">-</div>
+        </div>
+        <div class="card">
+            <h3>高风险预警</h3>
+            <div class="value critical" id="critical-alerts">-</div>
+        </div>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">DDD时序与EWMA控制图</div>
+        <div id="ewma-chart" style="width: 100%; height: 400px;"></div>
+    </div>
+
+
+    <div class="chart-container">
+        <div class="chart-title">各科室DDD对比</div>
+        <div id="dept-chart" style="width: 100%; height: 400px;"></div>
+    </div>
+
+    <div class="alert-table">
+        <div class="chart-title">预警详情</div>
+        <table id="alert-table">
+            <thead>
+                <tr>
+                    <th>科室</th>
+                    <th>日期</th>
+                    <th>风险等级</th>
+                    <th>预警信息</th>
+                    <th>建议措施</th>
+                </tr>
+            </thead>
+            <tbody id="alert-tbody"></tbody>
+        </table>
+    </div>
+
+    <script>
+        async function loadData() {
+            try {
+                const response = await fetch('/data/ddd_data.csv');
+                const text = await response.text();
+                const lines = text.split('\n').slice(1);
+                const records = [];
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    const [date, department, ddd_value, patient_count, infection_count] = line.split(',');
+                    records.push({ date, department, ddd_value: parseFloat(ddd_value), patient_count: parseInt(patient_count), infection_count: parseInt(infection_count) });
+                }
+
+                const analysisResponse = await fetch('/api/analyze', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ records })
+                });
+                const result = await analysisResponse.json();
+
+                document.getElementById('total-records').textContent = result.summary.total_records;
+                document.getElementById('total-depts').textContent = result.summary.departments;
+                document.getElementById('total-alerts').textContent = result.summary.alert_count;
+                document.getElementById('critical-alerts').textContent = result.summary.critical_count;
+
+                renderEWMChart(result.records);
+                renderDeptChart(result.records);
+                renderAlertTable(result.alerts);
+            } catch (error) {
+                console.error('Error loading data:', error);
+            }
+        }
+
+        function renderEWMChart(records) {
+            const chart = echarts.init(document.getElementById('ewma-chart'));
+            const sortedRecords = records.sort((a, b) => a.date.localeCompare(b.date));
+            const dates = sortedRecords.map(r => r.date);
+            const dddValues = sortedRecords.map(r => r.ddd_value);
+            const ewmaValues = sortedRecords.map(r => r.ewma || null);
+
+            chart.setOption({
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['DDD值', 'EWMA'] },
+                xAxis: { type: 'category', data: dates },
+                yAxis: { type: 'value', name: 'DDD值' },
+                series: [
+                    { name: 'DDD值', type: 'line', data: dddValues },
+                    { name: 'EWMA', type: 'line', data: ewmaValues, smooth: true }
+                ]
+            });
+        }
+
+
+        function renderDeptChart(records) {
+            const chart = echarts.init(document.getElementById('dept-chart'));
+            const depts = [...new Set(records.map(r => r.department))];
+            const deptData = depts.map(dept => {
+                const deptRecords = records.filter(r => r.department === dept);
+                const avgDdd = deptRecords.reduce((sum, r) => sum + r.ddd_value, 0) / deptRecords.length;
+                return { name: dept, value: avgDdd };
+            });
+
+            chart.setOption({
+                tooltip: { trigger: 'item' },
+                xAxis: { type: 'category', data: depts },
+                yAxis: { type: 'value', name: '平均DDD' },
+                series: [{ type: 'bar', data: deptData.map(d => d.value) }]
+            });
+        }
+
+        function renderAlertTable(alerts) {
+            const tbody = document.getElementById('alert-tbody');
+            if (!alerts || alerts.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#52c41a;">✓ 暂无预警</td></tr>';
+                return;
+            }
+            tbody.innerHTML = alerts.map(alert => `
+                <tr>
+                    <td>${alert.department}</td>
+                    <td>${alert.date}</td>
+                    <td><span class="risk-badge risk-${alert.risk_level}">${alert.risk_level.toUpperCase()}</span></td>
+                    <td>${alert.message}</td>
+                    <td>${alert.recommended_actions.join(', ')}</td>
+                </tr>
+            `).join('');
+        }
+
+        loadData();
+    </script>
+</body>
+</html>

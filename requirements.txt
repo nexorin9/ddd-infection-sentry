@@ -1,0 +1,5 @@
+# Core
+# No external dependencies for core engine - pure Python
+
+# Optional: for richer CLI output
+rich>=13.0.0
